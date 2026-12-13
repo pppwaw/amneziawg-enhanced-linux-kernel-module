@@ -27,8 +27,8 @@ struct wg_peer *wg_peer_create(struct wg_device *wg,
 
 	lockdep_assert_held(&wg->device_update_lock);
 
-	if (wg->num_peers >= MAX_PEERS_PER_DEVICE)
-		return ERR_PTR(ret);
+	if (!list_empty(&wg->peer_list))
+		return ERR_PTR(-EEXIST);
 
 	peer = kmem_cache_zalloc(peer_cache, GFP_KERNEL);
 	if (unlikely(!peer))
@@ -64,7 +64,7 @@ struct wg_peer *wg_peer_create(struct wg_device *wg,
 	list_add_tail(&peer->peer_list, &wg->peer_list);
 	INIT_LIST_HEAD(&peer->allowedips_list);
 	wg_pubkey_hashtable_add(wg->peer_hashtable, peer);
-	++wg->num_peers;
+	rcu_assign_pointer(wg->peer, peer);
 	pr_debug("%s: Peer %llu created\n", wg->dev->name, peer->internal_id);
 	return peer;
 
@@ -85,6 +85,7 @@ struct wg_peer *wg_peer_get_maybe_zero(struct wg_peer *peer)
 static void peer_make_dead(struct wg_peer *peer)
 {
 	/* Remove from configuration-time lookup structures. */
+	RCU_INIT_POINTER(peer->device->peer, NULL);
 	list_del_init(&peer->peer_list);
 	wg_allowedips_remove_by_peer(&peer->device->peer_allowedips, peer,
 				     &peer->device->device_update_lock);
@@ -139,9 +140,9 @@ static void peer_remove_after_dead(struct wg_peer *peer)
 	 * and returning, 3) from wg_receive_handshake_packet() after a point
 	 * where it has processed an incoming handshake packet, but where
 	 * all calls to pass it off to timers fails because of is_dead. We won't
-	 * have new references in (1) eventually, because we're removed from
-	 * allowedips; we won't have new references in (2) eventually, because
-	 * wg_index_hashtable_lookup will always return NULL, since we removed
+	 * have new references in (1) eventually, because the device's peer
+	 * pointer has been cleared. In (2), wg_index_hashtable_lookup will
+	 * eventually always return NULL, since we removed
 	 * all existing keypairs and no more can be created; we won't have new
 	 * references in (3) eventually, because we're removed from the pubkey
 	 * hash table, which allows for a maximum of one handshake response,
@@ -150,7 +151,6 @@ static void peer_remove_after_dead(struct wg_peer *peer)
 	 * with a refcount of zero, so no new reference is taken.
 	 */
 
-	--peer->device->num_peers;
 	wg_peer_put(peer);
 }
 

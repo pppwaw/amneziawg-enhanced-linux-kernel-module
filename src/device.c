@@ -153,21 +153,18 @@ static netdev_tx_t wg_xmit(struct sk_buff *skb, struct net_device *dev)
 	u32 mtu;
 	int ret;
 
-	if (unlikely(!wg_check_packet_protocol(skb))) {
+	if (unlikely(skb->protocol != htons(ETH_P_MPLS_UC) &&
+		     !wg_check_packet_protocol(skb))) {
 		ret = -EPROTONOSUPPORT;
-		net_dbg_ratelimited("%s: Invalid IP packet\n", dev->name);
+		net_dbg_ratelimited("%s: Invalid packet protocol\n", dev->name);
 		goto err;
 	}
 
-	peer = wg_allowedips_lookup_dst(&wg->peer_allowedips, skb);
+	rcu_read_lock_bh();
+	peer = wg_peer_get_maybe_zero(rcu_dereference_bh(wg->peer));
+	rcu_read_unlock_bh();
 	if (unlikely(!peer)) {
 		ret = -ENOKEY;
-		if (skb->protocol == htons(ETH_P_IP))
-			net_dbg_ratelimited("%s: No peer has allowed IPs matching %pI4\n",
-					    dev->name, &ip_hdr(skb)->daddr);
-		else if (skb->protocol == htons(ETH_P_IPV6))
-			net_dbg_ratelimited("%s: No peer has allowed IPs matching %pI6\n",
-					    dev->name, &ipv6_hdr(skb)->daddr);
 		goto err_icmp;
 	}
 
@@ -179,7 +176,10 @@ static netdev_tx_t wg_xmit(struct sk_buff *skb, struct net_device *dev)
 		goto err_peer;
 	}
 
-	mtu = skb_valid_dst(skb) ? dst_mtu(skb_dst(skb)) : dev->mtu;
+	/* IP route MTUs may already exclude the labels added by MPLS LWT. */
+	mtu = READ_ONCE(dev->mtu);
+	if (skb->protocol != htons(ETH_P_MPLS_UC) && skb_valid_dst(skb))
+		mtu = min(mtu, dst_mtu(skb_dst(skb)));
 
 	__skb_queue_head_init(&packets);
 	if (!skb_is_gso(skb)) {
@@ -297,14 +297,15 @@ static void wg_setup(struct net_device *dev)
 	enum { WG_NETDEV_FEATURES = NETIF_F_HW_CSUM | NETIF_F_RXCSUM |
 				    NETIF_F_SG | NETIF_F_GSO |
 				    NETIF_F_GSO_SOFTWARE | NETIF_F_HIGHDMA };
-	const int overhead = MESSAGE_MINIMUM_LENGTH + sizeof(struct udphdr) +
+	const int overhead = MESSAGE_MINIMUM_LENGTH + sizeof(struct awge_header) +
+			     sizeof(struct udphdr) +
 			     max(sizeof(struct ipv6hdr), sizeof(struct iphdr));
 
 	dev->netdev_ops = &netdev_ops;
 	dev->header_ops = &ip_tunnel_header_ops;
 	dev->hard_header_len = 0;
 	dev->addr_len = 0;
-	dev->needed_headroom = DATA_PACKET_HEAD_ROOM;
+	dev->needed_headroom = DATA_PACKET_HEAD_ROOM + sizeof(struct awge_header);
 	dev->needed_tailroom = noise_encrypted_len(MESSAGE_PADDING_MULTIPLE);
 	dev->type = ARPHRD_NONE;
 	dev->flags = IFF_POINTOPOINT | IFF_NOARP;
@@ -323,7 +324,7 @@ static void wg_setup(struct net_device *dev)
 	dev->hw_enc_features |= WG_NETDEV_FEATURES;
 	dev->mtu = ETH_DATA_LEN - overhead;
 #ifndef COMPAT_CANNOT_USE_MAX_MTU
-	dev->max_mtu = round_down(INT_MAX, MESSAGE_PADDING_MULTIPLE) - overhead;
+	dev->max_mtu = U16_MAX - overhead;
 #endif
 #ifndef COMPAT_CANNOT_USE_PCPU_STAT_TYPE
 	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;

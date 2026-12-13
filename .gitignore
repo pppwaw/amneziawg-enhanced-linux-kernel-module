@@ -21,9 +21,14 @@ src/tests/qemu/distfiles/
 *.til
 .cache.mk
 src/crypto/zinc/*/*.S
-src/amneziawg.mod
+src/awge.mod
 src/generated
 src/kernel
 .cache
 compile_commands.json
 .clangd
+/debian/files
+/debian/.debhelper/
+/debian/*.debhelper*
+/debian/*.substvars
+/debian/awge-dkms/

@@ -201,27 +201,6 @@ static void keep_key_fresh(struct wg_peer *peer)
 		wg_packet_send_queued_handshake_initiation(peer, false);
 }
 
-static unsigned int calculate_skb_padding(struct sk_buff *skb)
-{
-	unsigned int padded_size, last_unit = skb->len;
-
-	if (unlikely(!PACKET_CB(skb)->mtu))
-		return ALIGN(last_unit, MESSAGE_PADDING_MULTIPLE) - last_unit;
-
-	/* We do this modulo business with the MTU, just in case the networking
-	 * layer gives us a packet that's bigger than the MTU. In that case, we
-	 * wouldn't want the final subtraction to overflow in the case of the
-	 * padded_size being clamped. Fortunately, that's very rarely the case,
-	 * so we optimize for that not happening.
-	 */
-	if (unlikely(last_unit > PACKET_CB(skb)->mtu))
-		last_unit %= PACKET_CB(skb)->mtu;
-
-	padded_size = min(PACKET_CB(skb)->mtu,
-			  ALIGN(last_unit, MESSAGE_PADDING_MULTIPLE));
-	return padded_size - last_unit;
-}
-
 static bool encrypt_packet(struct sk_buff *skb, struct noise_keypair *keypair
 	COMPAT_MAYBE_SIMD_CONTEXT(simd_context_t *simd_context))
 {
@@ -233,16 +212,21 @@ static bool encrypt_packet(struct sk_buff *skb, struct noise_keypair *keypair
 	struct sk_buff *trailer;
 	char *crypto;
 	int num_frags;
-	unsigned int udp_window;
+	unsigned int frame_len = PACKET_CB(skb)->is_keepalive ? 0 : sizeof(struct awge_header);
 	int padding;
 	u16_range_t content_padding_addition;
+
+	if (unlikely((frame_len && !skb->len) || skb->len > U16_MAX ||
+		     skb->len > PACKET_CB(skb)->mtu))
+		return false;
 
 	padding = peer->device->transport_padding;
 	content_padding_addition = peer->device->content_padding_addition;
 
-	udp_window = padding + MESSAGE_MINIMUM_LENGTH + skb->len;
-	if (READ_ONCE(peer->udp_window) < udp_window)
-		WRITE_ONCE(peer->udp_window, udp_window);
+	plaintext_len = skb->len + frame_len;
+	packet_len = plaintext_len + MESSAGE_MINIMUM_LENGTH + padding;
+	if (READ_ONCE(peer->udp_window) < packet_len)
+		WRITE_ONCE(peer->udp_window, packet_len);
 
 	/* Force hash calculation before encryption so that flow analysis is
 	 * consistent over the inner packet.
@@ -250,32 +234,27 @@ static bool encrypt_packet(struct sk_buff *skb, struct noise_keypair *keypair
 	skb_get_hash(skb);
 
 	/* Calculate lengths. */
-	packet_len = skb->len + MESSAGE_MINIMUM_LENGTH + padding;
 	if (!u16_range_is_zero(content_padding_addition)) {
 		padding_len = wg_peer_skb_randomize_padding_addition(peer, peer->device, packet_len);
 	} else if (peer->device->random_trailers) {
 		padding_len = wg_peer_skb_random_trailer(peer, peer->device, packet_len);
 	} else {
-		padding_len = calculate_skb_padding(skb);
+		padding_len = ALIGN(plaintext_len, MESSAGE_PADDING_MULTIPLE) - plaintext_len;
 	}
+	padding_len = min(padding_len, PACKET_CB(skb)->mtu - skb->len);
 
 	trailer_len = padding_len + noise_encrypted_len(0);
-	plaintext_len = skb->len + padding_len;
+	plaintext_len += padding_len;
 
 	/* Expand data section to have room for padding and auth tag. */
 	num_frags = skb_cow_data(skb, trailer_len, &trailer);
 	if (unlikely(num_frags < 0 || num_frags > ARRAY_SIZE(sg)))
 		return false;
 
-	/* Set the padding to zeros, and make sure it and the auth tag are part
-	 * of the skb.
-	 */
-	memset(skb_tail_pointer(trailer), 0, padding_len);
-
 	/* Expand head section to have room for our header and the network
 	 * stack's headers.
 	 */
-	if (unlikely(skb_cow_head(skb, DATA_PACKET_HEAD_ROOM + padding) < 0))
+	if (unlikely(skb_cow_head(skb, DATA_PACKET_HEAD_ROOM + padding + frame_len) < 0))
 		return false;
 
 	/* Finalize checksum calculation for the inner packet, if required. */
@@ -287,11 +266,18 @@ static bool encrypt_packet(struct sk_buff *skb, struct noise_keypair *keypair
 	 * and the header.
 	 */
 	skb_set_inner_network_header(skb, 0);
+	if (frame_len) {
+		struct awge_header *frame = (struct awge_header *)skb_push(skb, frame_len);
+
+		frame->protocol = skb->protocol;
+		frame->length = htons(skb->len - frame_len);
+	}
 	header = (struct message_data *)skb_push(skb, sizeof(*header));
 	header->header.type = cpu_to_le32(
 		u32_range_pick_one(peer->device->transport_header));
 	header->key_idx = keypair->remote_index;
 	header->counter = cpu_to_le64(PACKET_CB(skb)->nonce);
+	memset(skb_tail_pointer(trailer), 0, padding_len);
 	pskb_put(skb, trailer, trailer_len);
 
 	crypto = skb_push(skb, padding);
@@ -483,7 +469,9 @@ void wg_packet_send_staged_packets(struct wg_peer *peer)
 		/* 0 for no outer TOS: no leak. TODO: at some later point, we
 		 * might consider using flowi->tos as outer instead.
 		 */
-		PACKET_CB(skb)->ds = ip_tunnel_ecn_encap(0, ip_hdr(skb), skb);
+		PACKET_CB(skb)->ds = skb->protocol == htons(ETH_P_MPLS_UC) ||
+				     PACKET_CB(skb)->is_keepalive ? 0 :
+				     ip_tunnel_ecn_encap(0, ip_hdr(skb), skb);
 		PACKET_CB(skb)->nonce =
 				atomic64_inc_return(&keypair->sending_counter) - 1;
 		if (unlikely(PACKET_CB(skb)->nonce >= REJECT_AFTER_MESSAGES))

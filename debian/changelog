@@ -1,3 +1,9 @@
+awge-linux-kernel-module (1.0.0-1) unstable; urgency=medium
+
+  * Package AWGE protocol v2 and point-to-point MPLS support for DKMS.
+
+ -- pppwaw <pppwaw@users.noreply.github.com>  Sun, 13 Dec 2026 09:43:00 +0000
+
 amneziawg-linux-kmod (1.0.0) unstable; urgency=medium
 
   * Initial release

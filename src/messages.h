@@ -45,7 +45,6 @@ enum limits {
 	REKEY_AFTER_TIME = 120,
 	REJECT_AFTER_TIME = 180,
 	INITIATIONS_PER_SECOND = 50,
-	MAX_PEERS_PER_DEVICE = 1U << 20,
 	KEEPALIVE_TIMEOUT = 10,
 	MAX_TIMER_HANDSHAKES = 90 / REKEY_TIMEOUT,
 	MAX_QUEUED_INCOMING_HANDSHAKES = 4096, /* TODO: replace this with DQL */
@@ -102,6 +101,12 @@ struct message_handshake_cookie {
 	u8 nonce[COOKIE_NONCE_LEN];
 	u8 encrypted_cookie[noise_encrypted_len(COOKIE_LEN)];
 };
+
+/* Inside the H4 ciphertext. Length excludes this header and padding. */
+struct awge_header {
+	__be16 protocol;
+	__be16 length;
+} __packed;
 
 struct message_data {
 	struct message_header header;

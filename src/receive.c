@@ -18,6 +18,7 @@
 #endif
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/mpls.h>
 #include <linux/udp.h>
 #include <net/ip_tunnels.h>
 
@@ -423,12 +424,27 @@ out:
 
 #include "selftest/counter.c"
 
+static bool valid_mpls_stack(struct sk_buff *skb)
+{
+	unsigned int offset;
+	__be32 entry;
+
+	for (offset = 0; offset + sizeof(entry) < skb->len; offset += sizeof(entry)) {
+		if (skb_copy_bits(skb, offset, &entry, sizeof(entry)))
+			return false;
+		if (entry & htonl(MPLS_LS_S_MASK))
+			return true;
+	}
+	return false;
+}
+
 static void wg_packet_consume_data_done(struct wg_peer *peer,
 					struct sk_buff *skb,
 					struct endpoint *endpoint)
 {
 	struct net_device *dev = peer->device->dev;
 	unsigned int len, len_before_trim;
+	struct awge_header *frame;
 	struct wg_peer *routed_peer;
 	u8 buf, *p = skb_header_pointer(skb, 0, 1, &buf);
 
@@ -445,10 +461,10 @@ static void wg_packet_consume_data_done(struct wg_peer *peer,
 	wg_timers_any_authenticated_packet_received(peer);
 	wg_timers_any_authenticated_packet_traversal(peer);
 
-	/* A packet with length 0, or with all zeroes (content padding)
-	 * is a keepalive packet
-	 */
-	if (unlikely(!p || *p == 0)) {
+	/* A keepalive is empty or contains only zero padding. */
+	if (unlikely(!p || !*p)) {
+		if (skb->len && (skb_linearize(skb) || memchr_inv(skb->data, 0, skb->len)))
+			goto dishonest_packet_type;
 		update_rx_stats(peer, message_data_len(0) + skb->len);
 		net_dbg_ratelimited("%s: Receiving keepalive packet from peer %llu (%pISpfsc)\n",
 				    dev->name, peer->internal_id,
@@ -458,44 +474,42 @@ static void wg_packet_consume_data_done(struct wg_peer *peer,
 
 	wg_timers_data_received(peer);
 
-	if (unlikely(skb_network_header(skb) < skb->head))
+	len_before_trim = skb->len;
+	if (unlikely(!pskb_may_pull(skb, sizeof(*frame))))
 		goto dishonest_packet_size;
-	if (unlikely(!(pskb_network_may_pull(skb, sizeof(struct iphdr)) &&
-		       (ip_hdr(skb)->version == 4 ||
-			(ip_hdr(skb)->version == 6 &&
-			 pskb_network_may_pull(skb, sizeof(struct ipv6hdr)))))))
-		goto dishonest_packet_type;
+	frame = (struct awge_header *)skb->data;
+	len = ntohs(frame->length);
+	skb->protocol = frame->protocol;
+	skb_pull(skb, sizeof(*frame));
+	if (unlikely(!len || len > skb->len || pskb_trim(skb, len)))
+		goto dishonest_packet_size;
 
 	skb->dev = dev;
-	/* We've already verified the Poly1305 auth tag, which means this packet
-	 * was not modified in transit. We can therefore tell the networking
-	 * stack that all checksums of every layer of encapsulation have already
-	 * been checked "by the hardware" and therefore is unnecessary to check
-	 * again in software.
-	 */
-	skb->ip_summed = CHECKSUM_UNNECESSARY;
-#ifndef COMPAT_CANNOT_USE_CSUM_LEVEL
-	skb->csum_level = ~0; /* All levels */
-#endif
-	skb->protocol = ip_tunnel_parse_protocol(skb);
+	skb_reset_mac_header(skb);
+	skb_reset_network_header(skb);
+	skb_reset_transport_header(skb);
+	skb_reset_inner_headers(skb);
+	if (skb->protocol == htons(ETH_P_MPLS_UC)) {
+		if (unlikely(!valid_mpls_stack(skb)))
+			goto dishonest_packet_size;
+		goto deliver;
+	}
+
 	if (skb->protocol == htons(ETH_P_IP)) {
-		len = ntohs(ip_hdr(skb)->tot_len);
-		if (unlikely(len < sizeof(struct iphdr)))
+		if (unlikely(!pskb_may_pull(skb, sizeof(struct iphdr)) ||
+			     ip_hdr(skb)->version != 4 || ip_hdr(skb)->ihl < 5 ||
+			     ip_hdrlen(skb) > len || ntohs(ip_hdr(skb)->tot_len) != len))
 			goto dishonest_packet_size;
 		INET_ECN_decapsulate(skb, PACKET_CB(skb)->ds, ip_hdr(skb)->tos);
 	} else if (skb->protocol == htons(ETH_P_IPV6)) {
-		len = ntohs(ipv6_hdr(skb)->payload_len) +
-		      sizeof(struct ipv6hdr);
+		if (unlikely(!pskb_may_pull(skb, sizeof(struct ipv6hdr)) ||
+			     ipv6_hdr(skb)->version != 6 ||
+			     ntohs(ipv6_hdr(skb)->payload_len) + sizeof(struct ipv6hdr) != len))
+			goto dishonest_packet_size;
 		INET_ECN_decapsulate(skb, PACKET_CB(skb)->ds, ipv6_get_dsfield(ipv6_hdr(skb)));
 	} else {
 		goto dishonest_packet_type;
 	}
-
-	if (unlikely(len > skb->len))
-		goto dishonest_packet_size;
-	len_before_trim = skb->len;
-	if (unlikely(pskb_trim(skb, len)))
-		goto packet_processed;
 
 	routed_peer = wg_allowedips_lookup_src(&peer->device->peer_allowedips,
 					       skb);
@@ -504,6 +518,7 @@ static void wg_packet_consume_data_done(struct wg_peer *peer,
 	if (unlikely(routed_peer != peer))
 		goto dishonest_packet_peer;
 
+deliver:
 	napi_gro_receive(&peer->napi, skb);
 	update_rx_stats(peer, message_data_len(len_before_trim));
 	return;
@@ -516,7 +531,7 @@ dishonest_packet_peer:
 	DEV_STATS_INC(dev, rx_frame_errors);
 	goto packet_processed;
 dishonest_packet_type:
-	net_dbg_ratelimited("%s: Packet is neither ipv4 nor ipv6 from peer %llu (%pISpfsc)\n",
+	net_dbg_ratelimited("%s: Unsupported AWGE EtherType from peer %llu (%pISpfsc)\n",
 			    dev->name, peer->internal_id, &peer->endpoint.addr);
 	DEV_STATS_INC(dev, rx_errors);
 	DEV_STATS_INC(dev, rx_frame_errors);

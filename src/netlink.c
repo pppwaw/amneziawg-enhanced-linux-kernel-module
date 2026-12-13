@@ -332,7 +332,7 @@ get_peer(struct wg_peer *peer, struct sk_buff *skb, struct dump_ctx *ctx)
 				      WGPEER_A_UNSPEC) ||
 		    nla_put_u64_64bit(skb, WGPEER_A_RX_BYTES, peer->rx_bytes,
 				      WGPEER_A_UNSPEC) ||
-		    nla_put_u32(skb, WGPEER_A_PROTOCOL_VERSION, 1))
+		    nla_put_u32(skb, WGPEER_A_PROTOCOL_VERSION, AWGE_PROTOCOL_VERSION))
 			goto err;
 
 #ifndef OMIT_ENDPOINTS
@@ -635,7 +635,7 @@ static int set_peer(struct wg_device *wg, struct nlattr **attrs)
 
 	ret = -EPFNOSUPPORT;
 	if (attrs[WGPEER_A_PROTOCOL_VERSION]) {
-		if (nla_get_u32(attrs[WGPEER_A_PROTOCOL_VERSION]) != 1)
+		if (nla_get_u32(attrs[WGPEER_A_PROTOCOL_VERSION]) != AWGE_PROTOCOL_VERSION)
 			goto out;
 	}
 

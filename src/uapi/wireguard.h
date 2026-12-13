@@ -5,7 +5,7 @@
  * Documentation
  * =============
  *
- * The below enums and macros are for interfacing with WireGuard, using generic
+ * The below enums and macros are for interfacing with AWGE, using generic
  * netlink, with family WG_GENL_NAME and version WG_GENL_VERSION. It defines two
  * methods: get and set. Note that while they share many common attributes,
  * these two functions actually accept a slightly different set of inputs and
@@ -48,21 +48,15 @@
  *                0: NLA_NESTED
  *                    ...
  *                ...
- *            WGPEER_A_PROTOCOL_VERSION: NLA_U32
- *        0: NLA_NESTED
- *            ...
- *        ...
+ *            WGPEER_A_PROTOCOL_VERSION: NLA_U32 (2)
  *
+ * An AWGE interface has at most one peer.
  * It is possible that all of the allowed IPs of a single peer will not
  * fit within a single netlink message. In that case, the same peer will
  * be written in the following message, except it will only contain
  * WGPEER_A_PUBLIC_KEY and WGPEER_A_ALLOWEDIPS. This may occur several
  * times in a row for the same peer. It is then up to the receiver to
- * coalesce adjacent peers. Likewise, it is possible that all peers will
- * not fit within a single message. So, subsequent peers will be sent
- * in following messages, except those will only contain WGDEVICE_A_IFNAME
- * and WGDEVICE_A_PEERS. It is then up to the receiver to coalesce these
- * messages to form the complete list of peers.
+ * coalesce adjacent entries for the same peer.
  *
  * Since this is an NLA_F_DUMP command, the final message will always be
  * NLMSG_DONE, even if an error occurs. However, this NLMSG_DONE message
@@ -114,7 +108,7 @@
  *                                       all by most users of this API, as the
  *                                       most recent protocol will be used when
  *                                       this is unset. Otherwise, must be set
- *                                       to 1.
+ *                                       to 2.
  *            WGPEER_A_ADVANCED_SECURITY: flag indicating that advanced security
  *                                       techniques provided by AmneziaWG should
  *                                       be used.
@@ -157,8 +151,9 @@
 #ifndef _WG_UAPI_WIREGUARD_H
 #define _WG_UAPI_WIREGUARD_H
 
-#define WG_GENL_NAME "amneziawg"
+#define WG_GENL_NAME "awge"
 #define WG_GENL_VERSION 3
+#define AWGE_PROTOCOL_VERSION 2
 
 #define WG_KEY_LEN 32
 

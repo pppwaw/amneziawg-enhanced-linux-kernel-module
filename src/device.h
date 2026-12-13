@@ -53,13 +53,14 @@ struct wg_device {
 	struct allowedips peer_allowedips;
 	struct mutex device_update_lock, socket_update_lock;
 	struct list_head device_list, peer_list;
+	struct wg_peer __rcu *peer;
 	struct header_protection header_protection;
 	struct jp_spec ispecs[5];
 	u32_range_t init_header, resp_header, cookie_header, transport_header;
 	u16_range_t content_padding_addition, max_handshake_attempts;
 	u16_range_t rekey_after_time, rekey_timeout, reject_after_time, keepalive_timeout;
 	atomic_t handshake_queue_len;
-	unsigned int num_peers, device_update_gen;
+	unsigned int device_update_gen;
 	u32 fwmark;
 	u16 init_padding, resp_padding, cookie_padding, transport_padding;
 	u16 incoming_port;

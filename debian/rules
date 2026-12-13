@@ -13,7 +13,7 @@ AMNEZIAWG_ARGS = V=1
 	dh $@ --with dkms
 
 override_dh_auto_install:
-	$(MAKE) -C src DESTDIR=`pwd`/debian/amneziawg-dkms DKMSDIR=/usr/src/amneziawg-$(DEB_VERSION_UPSTREAM) dkms-install
+	$(MAKE) -C src DESTDIR=$(CURDIR)/debian/awge-dkms DKMSDIR=/usr/src/awge-$(DEB_VERSION_UPSTREAM) dkms-install
 
 override_dh_dkms:
-	dh_dkms -p amneziawg-dkms -- src/dkms.conf
+	dh_dkms -V $(DEB_VERSION_UPSTREAM) -- src/dkms.conf
