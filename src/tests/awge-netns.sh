@@ -61,10 +61,32 @@ ip netns exec "$p" awge set awge1 listen-port 51831
 ip netns exec "$p" ping -q -c 1 -W 3 10.0.1.1
 ip netns exec "$a" awge show awge1 endpoints | grep -Fq '[2001:db8:1::2]:51831'
 
-# Plain IP must pass the receive ACL. MPLS below uses the label table instead.
-ip netns exec "$p" awge set awge1 peer "$(cat "$work/1-1.pub")" allowed-ips fe80::1/128
-if ip netns exec "$a" ping -q -c 1 -W 1 10.0.1.2; then exit 1; fi
+# Neither an empty nor a non-matching AllowedIPs list restricts traffic.
+ip netns exec "$a" awge set awge1 peer "$(cat "$work/1-2.pub")" allowed-ips ""
+ip netns exec "$p" awge set awge1 peer "$(cat "$work/1-1.pub")" allowed-ips 198.51.100.0/24,2001:db8:ffff::/64
+ip netns exec "$a" ping -q -c 1 -W 3 10.0.1.2
 ip netns exec "$a" ping -q -6 -c 1 -W 3 fe80::2%awge1
+
+# Check delivery before the receiving host's protocol handlers take over.
+python3 - "$a" "$p" <<'PYTHON'
+import os
+import socket
+import sys
+
+def packet_socket(ns):
+    with open("/run/netns/" + ns, "rb") as netns:
+        os.setns(netns.fileno(), os.CLONE_NEWNET)
+    return socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
+
+tx, rx = map(packet_socket, sys.argv[1:])
+rx.settimeout(3)
+for proto, payload in ((0x00fa, b"\0"), (0x8848, b"\x00\x06\x41\x40MPLS"),
+                       (0x88b5, b"\x45" + bytes(1399))):
+    rx.bind(("awge1", proto))
+    tx.sendto(payload, ("awge1", proto))
+    data, addr = rx.recvfrom(2048)
+    assert addr[1] == proto and data == payload, hex(proto)
+PYTHON
 
 ip -n "$a" addr add 192.0.2.1/32 dev lo
 ip -n "$b" addr add 192.0.2.2/32 dev lo
@@ -95,4 +117,4 @@ ip netns exec "$a" awge syncconf awge1 "$work/test.conf"
 test "$(ip netns exec "$a" awge show awge1 peers)" = "$(cat "$work/2-2.pub")"
 ip netns exec "$a" awge set awge1 peer "$(cat "$work/2-2.pub")" remove
 test -z "$(ip netns exec "$a" awge show awge1 peers)"
-echo 'AWGE IP and MPLS tests passed'
+echo 'AWGE L3 tests passed'

@@ -150,15 +150,10 @@ static netdev_tx_t wg_xmit(struct sk_buff *skb, struct net_device *dev)
 	struct wg_peer *peer;
 	struct sk_buff *next;
 	sa_family_t family;
+	bool is_ip = wg_skb_is_ip(skb);
 	u32 mtu;
+	u8 ds = 0;
 	int ret;
-
-	if (unlikely(skb->protocol != htons(ETH_P_MPLS_UC) &&
-		     !wg_check_packet_protocol(skb))) {
-		ret = -EPROTONOSUPPORT;
-		net_dbg_ratelimited("%s: Invalid packet protocol\n", dev->name);
-		goto err;
-	}
 
 	rcu_read_lock_bh();
 	peer = wg_peer_get_maybe_zero(rcu_dereference_bh(wg->peer));
@@ -176,10 +171,13 @@ static netdev_tx_t wg_xmit(struct sk_buff *skb, struct net_device *dev)
 		goto err_peer;
 	}
 
-	/* IP route MTUs may already exclude the labels added by MPLS LWT. */
+	/* A route MTU may already exclude encapsulation such as MPLS labels. */
 	mtu = READ_ONCE(dev->mtu);
-	if (skb->protocol != htons(ETH_P_MPLS_UC) && skb_valid_dst(skb))
-		mtu = min(mtu, dst_mtu(skb_dst(skb)));
+	if (is_ip) {
+		if (skb_valid_dst(skb))
+			mtu = min(mtu, dst_mtu(skb_dst(skb)));
+		ds = ip_tunnel_ecn_encap(0, ip_hdr(skb), skb);
+	}
 
 	__skb_queue_head_init(&packets);
 	if (!skb_is_gso(skb)) {
@@ -208,6 +206,7 @@ static netdev_tx_t wg_xmit(struct sk_buff *skb, struct net_device *dev)
 		skb_dst_drop(skb);
 
 		PACKET_CB(skb)->mtu = mtu;
+		PACKET_CB(skb)->ds = ds;
 		PACKET_CB(skb)->is_keepalive = false;
 
 		__skb_queue_tail(&packets, skb);
@@ -233,6 +232,8 @@ static netdev_tx_t wg_xmit(struct sk_buff *skb, struct net_device *dev)
 err_peer:
 	wg_peer_put(peer);
 err_icmp:
+	if (!is_ip)
+		goto err;
 	if (skb->protocol == htons(ETH_P_IP))
 		icmp_ndo_send(skb, ICMP_DEST_UNREACH, ICMP_HOST_UNREACH, 0);
 	else if (skb->protocol == htons(ETH_P_IPV6))

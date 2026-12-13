@@ -1,5 +1,5 @@
 config AMNEZIAWG
-	tristate "AmneziaWG Enhanced point-to-point IP and MPLS tunnel"
+	tristate "AmneziaWG Enhanced point-to-point L3 tunnel"
 	depends on NET && INET
 	depends on IPV6 || !IPV6
 	select NET_UDP_TUNNEL
@@ -12,8 +12,9 @@ config AMNEZIAWG
 	select KERNEL_MODE_NEON if CPU_V7
 	default m
 	help
-	  AWGE carries IPv4, IPv6 and unicast MPLS over a single-peer
-	  encrypted interface. Both endpoints must run AWGE protocol v2.
+	  AWGE carries L3 packets over an encrypted single-peer interface.
+	  Linux handles the inner protocol. AllowedIPs does not filter traffic.
+	  Both endpoints must run AWGE protocol v2.
 	  Enable MPLS routing for label switching or IP encapsulation.
 
 	  It's safe to say Y or M here, as the driver is very lightweight and

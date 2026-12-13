@@ -82,7 +82,7 @@ module_param(bogus_endpoints_prefix6, charp, 0600);
 module_init(wg_mod_init);
 module_exit(wg_mod_exit);
 MODULE_LICENSE("GPL v2");
-MODULE_DESCRIPTION("AmneziaWG Enhanced point-to-point IP and MPLS tunnel");
+MODULE_DESCRIPTION("AmneziaWG Enhanced point-to-point L3 tunnel");
 MODULE_AUTHOR("Jason A. Donenfeld <Jason@zx2c4.com>, AmneziaVPN <admin@amnezia.org>");
 MODULE_VERSION(WIREGUARD_VERSION);
 MODULE_ALIAS_RTNL_LINK(KBUILD_MODNAME);

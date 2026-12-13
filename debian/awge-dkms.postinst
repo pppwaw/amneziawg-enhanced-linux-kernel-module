@@ -12,8 +12,14 @@ case "$1" in
         old_version="$(cat /sys/module/awge/version 2>/dev/null)" || exit 0
         # Get the version of the latest available module:
         new_version="$(modinfo -F version awge 2>/dev/null)" || exit 0
-        # See if the new one is actually newer:
-        dpkg --compare-versions "$old_version" lt "$new_version" || exit 0
+        # Debian revisions may change the code without bumping MODULE_VERSION.
+        if [ "$old_version" = "$new_version" ]; then
+            running="$(cat /sys/module/awge/srcversion 2>/dev/null)" || exit 0
+            installed="$(modinfo -F srcversion awge 2>/dev/null)" || exit 0
+            [ -n "$installed" ] && [ "$running" != "$installed" ] || exit 0
+        else
+            dpkg --compare-versions "$old_version" lt "$new_version" || exit 0
+        fi
         # Trigger an update notification that recommends a reboot:
         touch /run/reboot-required || true
         grep -Fqsx awge-dkms /run/reboot-required.pkgs || \

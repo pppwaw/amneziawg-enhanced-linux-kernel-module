@@ -70,10 +70,11 @@ struct packet_cb {
 #define PACKET_CB(skb) ((struct packet_cb *)((skb)->cb))
 #define PACKET_PEER(skb) (PACKET_CB(skb)->keypair->entry.peer)
 
-static inline bool wg_check_packet_protocol(struct sk_buff *skb)
+static inline bool wg_skb_is_ip(struct sk_buff *skb)
 {
-	__be16 real_protocol = ip_tunnel_parse_protocol(skb);
-	return real_protocol && skb->protocol == real_protocol;
+	return (skb->protocol == htons(ETH_P_IP) ||
+		skb->protocol == htons(ETH_P_IPV6)) &&
+	       skb->protocol == ip_tunnel_parse_protocol(skb);
 }
 
 static inline void wg_reset_packet(struct sk_buff *skb, bool encapsulating)

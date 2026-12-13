@@ -19,6 +19,7 @@ Depends:
  ${perl:Depends},
 Recommends:
  awge-tools,
-Description: AWGE point-to-point IPv4, IPv6 and MPLS tunnel (DKMS)
+Description: AWGE point-to-point L3 tunnel (DKMS)
  Builds the awge kernel module for installed Linux kernels with matching
- headers. Both endpoints must run AWGE protocol v2.
+ headers. Both endpoints must run AWGE protocol v2. Authenticated peers
+ can send any inner protocol and source address.
