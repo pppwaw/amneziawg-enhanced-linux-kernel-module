@@ -1,8 +1,8 @@
-# AmneziaWG Enhanced · Linux 内核模块
+# AmneziaWG Enhanced · Linux kernel module
 
-AmneziaWG Enhanced（AWGE）基于 [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module)，用于两台 Linux 路由器之间的加密链路。每个 `awge` 接口最多配置一个 peer。接口按 Linux 协议号承载三层报文，包括 IPv4、IPv6 和 MPLS。
+AmneziaWG Enhanced (AWGE) creates an encrypted point-to-point link between two Linux routers. Based on [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module), it carries IPv4, IPv6, MPLS and other Layer 3 traffic while preserving each packet's Linux protocol identifier. Each `awge` interface supports at most one peer.
 
-软件版本为 `1.0.0`，**两端都要使用 AWGE 协议 v2**。握手标识已改为 `AWGE v2`，与原版 WireGuard、AmneziaWG 不互通。模块名、网络设备类型和 Generic Netlink 家族名都是 `awge`，可与原版 WireGuard 共存。配套命令和配置示例见 [amneziawg-enhanced-tools](https://github.com/pppwaw/amneziawg-enhanced-tools)。
+Release `1.0.0` requires **AWGE protocol v2 on both ends**. The `AWGE v2` handshake identifier makes the protocol incompatible with standard WireGuard and AmneziaWG. The kernel module, network device type and Generic Netlink family all use the name `awge`, so AWGE can run alongside WireGuard. See [amneziawg-enhanced-tools](https://github.com/pppwaw/amneziawg-enhanced-tools) for the command-line tools and configuration examples.
 
 ## Table of contents
 
@@ -10,9 +10,10 @@ AmneziaWG Enhanced（AWGE）基于 [AmneziaWG](https://github.com/amnezia-vpn/am
   - [Debian](#debian)
 - [Manual build](#manual-build)
 - [Configuration](#configuration)
-  - [两节点 MPLS 示例](#两节点-mpls-示例)
-  - [报文格式与 MTU](#报文格式与-mtu)
-- [集成测试](#集成测试)
+  - [Forwarding rules](#forwarding-rules)
+  - [Two-node MPLS example](#two-node-mpls-example)
+  - [Packet format and MTU](#packet-format-and-mtu)
+- [Integration tests](#integration-tests)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
 
@@ -20,7 +21,7 @@ AmneziaWG Enhanced（AWGE）基于 [AmneziaWG](https://github.com/amnezia-vpn/am
 
 ### Debian
 
-将同一版本的两个包放在当前目录。以下命令适用于 Debian 13 amd64，DKMS 会在目标机上为有匹配头文件的内核编译模块。
+Download matching versions of [awge-dkms](https://github.com/pppwaw/amneziawg-enhanced-linux-kernel-module/releases/tag/v1.0.0) and [awge-tools](https://github.com/pppwaw/amneziawg-enhanced-tools/releases/tag/v1.0.0) to the same directory. On Debian 13 amd64, run the following commands from that directory. DKMS builds the module on the target system for kernels with matching headers installed.
 
 ```sh
 sudo apt install "linux-headers-$(uname -r)" ./awge-dkms_1.0.0-2_all.deb ./awge-tools_1.0.0-2_amd64.deb
@@ -29,9 +30,9 @@ sudo dkms status -m awge
 awge --version
 ```
 
-从 `1.0.0-1` 升级时请在两端更新。正在运行的旧模块仍按原协议列表和源地址规则收包。请在维护窗口重启，或停用全部 AWGE 接口后重新加载模块。
+When upgrading from `1.0.0-1`, update both ends. The old module continues to enforce its protocol and source address filters while loaded. During a maintenance window, reboot or bring down all AWGE interfaces and reload the module.
 
-如果需要自行构建，在本仓库根目录执行以下命令，生成的 `awge-dkms` 包位于上一级目录。工具包在配套仓库构建。
+To build the `awge-dkms` package yourself, run the following commands from the repository root. The package appears in the parent directory. Build `awge-tools` separately in the tools repository.
 
 ```sh
 sudo apt install build-essential debhelper dh-dkms
@@ -40,21 +41,21 @@ dpkg-buildpackage -b -us -uc
 
 ## Manual build
 
-You may need to install kernel headers and/or build essentials packages before running following steps.
+Install the kernel headers and build tools for your system before you begin.
 
-1. In Terminal:
+1. Clone the repository and open the module source directory.
     ```shell
     git clone https://github.com/pppwaw/amneziawg-enhanced-linux-kernel-module.git
     cd amneziawg-enhanced-linux-kernel-module/src
     ```
 
-2. Now perform build and installation:
+2. Build and install the module.
     ```shell
     make
     sudo make install
     ```
 
-    Or on a capable system you may want to use DKMS for this:
+    If you use DKMS, run these commands instead.
     ```shell
     sudo make dkms-install
     sudo dkms add -m awge -v 1.0.0
@@ -62,30 +63,30 @@ You may need to install kernel headers and/or build essentials packages before r
     sudo dkms install -m awge -v 1.0.0
     ```
 
-也可传入 `KERNELDIR=/path/to/kernel/build` 指定内核构建目录。
+To specify the kernel build directory, pass `KERNELDIR=/path/to/kernel/build` to `make`.
 
 ## Configuration
 
-两端的 `S1` 至 `S4` 和 `H1` 至 `H4` 需要匹配。`Jc`、`Jmin`、`Jmax` 可在每端独立设置。以下是上游建议值，实际报文大小还要计入外层 IP、UDP 和前缀开销。
+Use matching values for `S1` through `S4` and `H1` through `H4` on both ends. You can set `Jc`, `Jmin` and `Jmax` independently on each end. The recommendations below come from upstream AmneziaWG. Include the outer IP header, UDP header and any prefix when calculating packet size.
 
-- Jc — 1 ≤ Jc ≤ 128; recommended range is from 4 to 12 inclusive
-- Jmin — recommended value is 8
-- Jmax — must be at least Jmin, recommended value is 80
-- S1/S2 — handshake prefixes, recommended range is from 15 to 150 bytes
-- S3/S4 — cookie and transport prefixes in bytes. The default is zero.
-- H1/H2/H3/H4 — must be unique among each other; recommended range is from 5 to 2147483647 inclusive
+- `Jc` can range from 1 to 128. The recommended range is 4 to 12.
+- The recommended value for `Jmin` is 8.
+- `Jmax` must be at least `Jmin`. The recommended value is 80.
+- `S1` and `S2` set the handshake prefix lengths. The recommended range is 15 to 150 bytes.
+- `S3` and `S4` set the cookie and transport prefix lengths in bytes. Both default to zero.
+- `H1` through `H4` must be distinct. The recommended range is 5 to 2147483647.
 
-### 转发规则
+### Forwarding rules
 
-- 发送时由 Linux 路由选择接口，接口将报文发给唯一的 peer。收到已认证的报文后可以更新对端地址和端口。
-- 接收端完成认证、防重放和封装长度检查后，恢复 `skb->protocol` 和原始载荷，交给 Linux。AWGE 不限制内层协议号，也不解析 MPLS 标签栈。协议能否在本机处理或转发取决于内核、路由和接口配置。接口不添加以太网帧头。
-- **已认证的 peer 可以发送任意源地址的报文。** `AllowedIPs` 只供 `awge-quick` 推导路由，留空或设置 `Table = off` 都不影响收发权限。如需限制流量，请在 Linux 侧配置过滤规则。
+- Linux routing selects the outgoing interface. The interface sends the packet to its only peer. AWGE can update the peer's address and port when it receives an authenticated packet.
+- AWGE authenticates incoming packets, rejects replays and checks the payload length. It then restores `skb->protocol` and passes the original payload to Linux. AWGE accepts all inner protocol identifiers, does not parse the MPLS label stack and adds no Ethernet header. The kernel, routes and interface settings determine which protocols Linux can process or forward.
+- **An authenticated peer can send packets with any source address.** Only `awge-quick` uses `AllowedIPs` to derive routes. Leaving it empty or setting `Table = off` does not change which packets AWGE accepts or sends. Configure filtering rules on Linux if you need to restrict traffic.
 
-### 两节点 MPLS 示例
+### Two-node MPLS example
 
-先按[工具仓库的示例](https://github.com/pppwaw/amneziawg-enhanced-tools#配置点对点链路)建立 `awge0`，A 和 B 的隧道地址分别为 `10.0.1.1/30` 和 `10.0.1.2/30`。以下示例假定地址和标签尚未占用。
+Follow the [point-to-point configuration example](https://github.com/pppwaw/amneziawg-enhanced-tools#point-to-point-configuration) to set up `awge0` with tunnel addresses `10.0.1.1/30` on A and `10.0.1.2/30` on B. This example assumes the addresses and labels are available.
 
-两端加载 MPLS 模块，确保标签表至少有 201 项，再允许该接口接收标签。
+On both routers, load the MPLS modules, make sure the label table has at least 201 entries and enable MPLS input on `awge0`.
 
 ```sh
 sudo modprobe mpls_router
@@ -94,7 +95,7 @@ sudo modprobe mpls_iptunnel
 sudo sysctl -w net.mpls.conf.awge0.input=1
 ```
 
-A 发出标签 100，接收标签 200。
+Router A sends label 100 and receives label 200.
 
 ```sh
 sudo ip addr add 192.0.2.1/32 dev lo
@@ -102,7 +103,7 @@ sudo ip -f mpls route add 200 dev lo
 sudo ip route add 192.0.2.2/32 encap mpls 100 via 10.0.1.2 dev awge0 src 192.0.2.1
 ```
 
-B 发出标签 200，接收标签 100。
+Router B sends label 200 and receives label 100.
 
 ```sh
 sudo ip addr add 192.0.2.2/32 dev lo
@@ -110,34 +111,36 @@ sudo ip -f mpls route add 100 dev lo
 sudo ip route add 192.0.2.1/32 encap mpls 200 via 10.0.1.1 dev awge0 src 192.0.2.2
 ```
 
-在 A 上运行 `ping -M do -s 1372 -c 3 192.0.2.2` 测试 1400 字节的 IPv4 报文。这些路由、地址和 sysctl 设置仅在本次配置期间有效。
+Run `ping -M do -s 1372 -c 3 192.0.2.2` on A to test 1400-byte IPv4 packets. These routes, addresses and sysctl settings do not persist across reboots.
 
-### 报文格式与 MTU
+### Packet format and MTU
 
-沿用 AWG 的 H4 传输消息。每个非空数据报文的加密明文由以下字段组成。两个 16 位字段均采用网络字节序。
+AWGE uses the AmneziaWG H4 transport message. Before encryption, each data packet contains the following fields. Both 16-bit fields use network byte order.
 
-| 字段 | 长度 | 含义 |
+| Field | Size | Description |
 | --- | --- | --- |
-| Protocol | 2 字节 | Linux `skb->protocol` 原值，包含 EtherType 和 `0x00xx` 等 Linux 协议号 |
-| Length | 2 字节 | 原始载荷长度，包含所有 MPLS 标签，不含这 4 字节和填充 |
-| Payload | Length 字节 | 该协议的完整三层报文 |
-| Padding | 可变 | 零填充。默认按 16 字节对齐，受接口 MTU 限制 |
+| Protocol | 2 bytes | Original Linux `skb->protocol` value, including EtherTypes and Linux protocol identifiers such as `0x00xx` |
+| Length | 2 bytes | Original payload length, including all MPLS labels but excluding the 4-byte AWGE header and padding |
+| Payload | `Length` bytes | Complete Layer 3 packet for the specified protocol |
+| Padding | Variable | Zero-filled padding. By default, AWGE aligns the plaintext to a 16-byte boundary when the interface MTU permits. |
 
-Keepalive 没有这 4 字节头，明文为空或全零。非空数据的 `Length` 必须大于零且不超过剩余明文长度。接收端据此去掉填充。
+Keepalives omit the 4-byte header. Their plaintext is empty or consists entirely of zero bytes. For data packets, `Length` must be greater than zero and must not exceed the number of plaintext bytes after the header. The receiver uses `Length` to remove padding.
 
-按外层 IPv6 计算，预留 40 字节 IPv6、8 字节 UDP、16 字节传输头、16 字节认证标签和 4 字节 AWGE 头。另需计入 `S4` 前缀。下表按路径 MTU 1500、无其他外层封装计算。
+With an IPv6 outer header, AWGE reserves 84 bytes for IPv6 (40), UDP (8), the transport header (16), the authentication tag (16) and the AWGE header (4). The `S4` prefix adds to this overhead. The table assumes a path MTU of 1500 and no additional encapsulation.
 
-| S4 | 接口 MTU | 1400 字节 IP 报文可带的 MPLS 标签 |
+| S4 (bytes) | Interface MTU | Maximum MPLS labels for a 1400-byte IP packet |
 | --- | --- | --- |
-| 0 | 1416 | 4 层 |
-| 8 | 1408 | 2 层 |
-| 16 | 1400 | 0 层 |
+| 0 | 1416 | 4 |
+| 8 | 1408 | 2 |
+| 16 | 1400 | 0 |
 
-`awge-quick` 自动设置 `接口 MTU = 外层 MTU - 84 - S4`。手动设置时需自行计入前缀和路径限制。每层标签占用 4 字节接口 MTU，Linux 的 `encap mpls` 路由会预留这部分空间，避免在路由上再扣一次。
+`awge-quick` sets the interface MTU to `outer MTU - 84 - S4`. If you set the MTU manually, account for the prefix and the path MTU. Each MPLS label takes 4 bytes. Linux `encap mpls` routes already reserve that space, so avoid subtracting it again from the route MTU.
 
-## 集成测试
+## Integration tests
 
-在已安装两个包、加载 AWGE 和 MPLS 模块的测试机上，安装 `iproute2`、`procps`、`iputils-ping` 和 Python 3.12 或更高版本后运行 `sudo make -C src test`。[脚本](src/tests/awge-netns.sh) 创建三个临时网络命名空间，验证单 peer 限制、地址漫游、空或不匹配的 `AllowedIPs` 下的 IPv4/IPv6 收发、其他协议的载荷透传、标签交换以及四层标签下的 1400 字节边界，退出时清理测试资源。
+On a test host, install both AWGE packages, load the AWGE and MPLS modules and install `iproute2`, `procps`, `iputils-ping` and Python 3.12 or later. Run `sudo make -C src test` from the repository root.
+
+The [test script](src/tests/awge-netns.sh) creates three temporary network namespaces and removes them on exit. It checks the single-peer limit, endpoint roaming, IPv4 and IPv6 traffic with empty or nonmatching `AllowedIPs`, payload preservation for other protocols, MPLS label swapping and the 1400-byte IP packet limit with four labels.
 
 ## Troubleshooting
 
@@ -146,13 +149,14 @@ Keepalive 没有这 4 字节头，明文为空或全零。非空数据的 `Lengt
 
 ### Enable debug logging
 
-To get more details, you can enable the dynamic debug feature for the module:
+Enable dynamic debugging for the module to see more details.
 
 ```shell
 echo "module awge +p" | sudo tee /sys/kernel/debug/dynamic_debug/control
 ```
 
-This will log messages to dmesg, which can be watched live with:
+Follow the kernel log in real time.
+
 ```shell
 dmesg -wT
 ```
