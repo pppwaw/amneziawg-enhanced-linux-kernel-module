@@ -9,6 +9,7 @@ Release `1.0.0` requires **AWGE protocol v2 on both ends**. The `AWGE v2` handsh
 - [Installation](#installation)
   - [Debian](#debian)
 - [Manual build](#manual-build)
+- [CI and releases](#ci-and-releases)
 - [Configuration](#configuration)
   - [Forwarding rules](#forwarding-rules)
   - [Two-node MPLS example](#two-node-mpls-example)
@@ -64,6 +65,19 @@ Install the kernel headers and build tools for your system before you begin.
     ```
 
 To specify the kernel build directory, pass `KERNELDIR=/path/to/kernel/build` to `make`.
+
+## CI and releases
+
+The [Packages workflow](.github/workflows/packages.yml) builds `awge-dkms`
+on Debian 13 and compiles the packaged module against Debian's amd64 headers.
+Branch pushes, pull requests and manual runs only upload Actions artifacts.
+
+Pushing a **new** tag matching the upstream or full Debian version in
+`debian/changelog` publishes the tested `.deb` and its `.sha256` file to
+[GitHub Releases](https://github.com/pppwaw/amneziawg-enhanced-linux-kernel-module/releases).
+For example, version `1.0.0-2` accepts `v1.0.0` or `v1.0.0-2`.
+Use a new Debian revision for a packaging update. Existing releases are
+left intact. Run `sha256sum -c awge-dkms_*.deb.sha256` alongside the download.
 
 ## Configuration
 
